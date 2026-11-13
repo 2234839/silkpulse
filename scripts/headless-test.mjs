@@ -9,20 +9,29 @@ import fs from "node:fs";
 import path from "node:path";
 
 const SERVER = process.env.SILKPULSE_SERVER ?? "http://localhost:8081";
-/** 鉴权模式：所有 API fetch 带超管密钥（与压测脚本同款约定） */
+/** 鉴权模式：优先超管密钥；未配置时自动取 playground token（本地 dev server 通常不配 admin key） */
 const ADMIN_KEY = process.env.SILKPULSE_ADMIN_KEY ?? "";
-const AUTH_HEADERS = ADMIN_KEY ? { Authorization: `Bearer ${ADMIN_KEY}` } : {};
+const PLAYGROUND_KEY = process.env.SILKPULSE_PLAYGROUND_KEY ?? ADMIN_KEY;
+/** 懒初始化的鉴权头：ADMIN_KEY 直接用；否则 POST /api/auth/playground 换 token */
+let AUTH_HEADERS = ADMIN_KEY ? { Authorization: `Bearer ${ADMIN_KEY}` } : null;
+async function resolveAuthHeaders() {
+  if (AUTH_HEADERS) return AUTH_HEADERS;
+  const res = await fetch(`${SERVER}/api/auth/playground`, { method: "POST" });
+  if (!res.ok) throw new Error(`playground 鉴权失败: ${res.status}`);
+  AUTH_HEADERS = { Authorization: `Bearer ${(await res.json()).token}` };
+  return AUTH_HEADERS;
+}
 /** 设备接入凭 projectId（公开标识，项目存在且启用即放行；控制台访问凭密钥与此无关）
  *  游客模式密钥仅用于控制台登录断言 */
-const PLAYGROUND_KEY = process.env.SILKPULSE_PLAYGROUND_KEY ?? ADMIN_KEY;
 /** 带项目 ID 的 /demo 地址（设备接入凭据只需 projectId） */
 const DEMO_URL = `${SERVER}/demo?projectId=cs_playground`;
 
 /** 带鉴权的 API fetch */
 async function apiFetch(path, init = {}) {
+  const headers = await resolveAuthHeaders();
   return fetch(`${SERVER}${path}`, {
     ...init,
-    headers: { ...AUTH_HEADERS, ...init.headers },
+    headers: { ...headers, ...init.headers },
   });
 }
 
@@ -79,9 +88,10 @@ async function waitForDevice(timeoutMs = 10000) {
     try {
       const devices = await fetchDevices();
       if (devices.length > 0) return devices[0];
-    } catch {}
+    } catch (e) { console.log("  [waitForDemoDevice] fetch err:", e.message); }
     await new Promise((r) => setTimeout(r, 300));
   }
+  try { console.log("  [waitForDemoDevice] 最终设备列表:", JSON.stringify(await fetchDevices(), (k,v)=>k==='url'?String(v).slice(0,40):v)); } catch (e) { console.log("  [waitForDemoDevice] final err:", e.message); }
   return null;
 }
 
@@ -2906,11 +2916,20 @@ async function main() {
       await new Promise((r) => setTimeout(r, 800));
 
       /** 验证快照内容已加载（pre 有内容） */
+      /** 默认视图是逐行 div（支持点击定位/节点截图），搜索过滤后才渲染 pre —— 两种结构都认 */
       const snapLen = await consolePage.evaluate(() => {
         const pre = document.querySelector(
           ".flex-1.overflow-auto pre, .flex-1.overflow-y-auto.p-4 pre",
         );
-        return pre ? pre.textContent.length : 0;
+        if (pre) return pre.textContent.length;
+        const lines = document.querySelectorAll(
+          ".flex-1.overflow-auto .p-4 > div.group",
+        );
+        return lines.length
+          ? Array.from(lines)
+              .map((d) => d.textContent)
+              .join("").length
+          : 0;
       });
 
       /** 输入搜索词（button 几乎一定存在于测试页快照中） */

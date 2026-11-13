@@ -20,7 +20,7 @@ import { useAuth } from "./useAuth";
 import { apiFetch } from "../utils/api";
 
 export function useConsoleSocket() {
-  const { apiKey } = useAuth();
+  const { apiKey, ensureValidKey } = useAuth();
   /** 所有在线设备 */
   const devices = ref<DeviceInfo[]>([]);
   /** 当前选中设备的实时日志 */
@@ -188,9 +188,15 @@ export function useConsoleSocket() {
         apiFetch(`/api/devices/${id}/network`),
         apiFetch(`/api/devices/${id}/errors`),
       ]);
-      logs.value = await logsRes.json();
-      network.value = await netRes.json();
-      errors.value = await errRes.json();
+      /** 非数组响应（404/错误对象，如设备刚重连瞬间）不能用，否则污染状态后续展开崩溃 */
+      const asArray = async (r: Response): Promise<unknown[]> => {
+        if (!r.ok) return [];
+        const d: unknown = await r.json();
+        return Array.isArray(d) ? d : [];
+      };
+      logs.value = (await asArray(logsRes)) as typeof logs.value;
+      network.value = (await asArray(netRes)) as typeof network.value;
+      errors.value = (await asArray(errRes)) as typeof errors.value;
     } catch {
       /** 拉取失败时保持空，WS 推送仍会补充新数据 */
     }
@@ -243,7 +249,10 @@ export function useConsoleSocket() {
       reconnectAttempts++;
       reconnectTimer = setTimeout(() => {
         reconnectTimer = undefined;
-        connect();
+        /** 重连前校验/续登：key 失效（如 dev 重启轮换）时游客自动重拿 token，apiKey 更新会经 watch 触发新连接；避免拿死 key 无限 401 */
+        void ensureValidKey().finally(() => {
+          if (!intentionalClose) connect();
+        });
       }, delay);
     };
 

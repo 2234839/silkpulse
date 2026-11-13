@@ -114,6 +114,9 @@ export const en = {
     githubStar: "⭐ GitHub — give us a star",
     addDevice: "➕ Connect device",
     addDeviceTitle: "Three ways to connect a device to this console",
+    /** 开发环境 Demo 页按钮（打开内置 /demo 测试页，接入后即为在线设备） */
+    demoPage: "🧪 Demo",
+    demoPageTitle: "Open the built-in demo page in a new tab (dev only) — it connects as a device automatically",
     projects: "📁 Projects",
     projectsTitle: "Manage projects and keys",
     generating: "Generating...",

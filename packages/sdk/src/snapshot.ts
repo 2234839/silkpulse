@@ -585,7 +585,17 @@ export function takeSnapshot(): SnapshotData {
   const els: SnapshotElement[] = [];
   for (const { el, frame } of all) {
     const entry = processElement(el, maxIdxBox, frame);
-    if (entry) els.push(entry);
+    if (entry) {
+      /** 祖先链深度（parentElement 链长）：文本快照缩进展示层级 */
+      let depth = 0;
+      let cur = el.parentElement;
+      while (cur) {
+        depth++;
+        cur = cur.parentElement;
+      }
+      if (depth > 0) entry.depth = depth;
+      els.push(entry);
+    }
     /** 上限 120 个元素，防爆体积 */
     if (els.length >= 120) break;
   }

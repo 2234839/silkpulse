@@ -148,7 +148,19 @@ export const elementEn = {
     /** 分批渲染剩余条数提示 */
     moreRemaining: "… {count} more",
     /** 分批渲染：展开全部按钮 */
-    showAll: "All",
+    showAll: "全部",
+  },
+  imageViewer: {
+    /** 适应窗口按钮 */
+    fit: "Fit",
+    /** 下载按钮 */
+    download: "Download",
+    /** 关闭按钮 */
+    close: "Close",
+    /** 底部操作提示 */
+    hint: "Scroll to zoom · Drag to pan · Double-click to toggle fit/1:1",
+    /** img alt */
+    alt: "Screenshot",
   },
 };
 
@@ -229,5 +241,12 @@ export const elementZh: typeof elementEn = {
     diffCount: "({count} 处差异)",
     moreRemaining: "… 还有 {count} 条",
     showAll: "全部",
+  },
+  imageViewer: {
+    fit: "适应窗口",
+    download: "下载",
+    close: "关闭",
+    hint: "滚轮缩放 · 拖拽平移 · 双击切换适应/原始尺寸",
+    alt: "截图",
   },
 };

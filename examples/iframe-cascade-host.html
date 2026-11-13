@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>iframe 级联测试 · host</title>
+    <style>
+      body { font-family: sans-serif; margin: 12px; }
+      iframe { width: 90%; height: 300px; border: 2px solid #06c; }
+    </style>
+    <!-- 同源 iframe 级联测试宿主页：只有顶层注入 SDK（frame 桥由 SDK 动态注入 iframe） -->
+    <script src="/sdk.js" crossorigin="anonymous"></script>
+  </head>
+  <body>
+    <h3>iframe 级联测试宿主页（top）</h3>
+    <p>顶层按钮：<button id="topBtn">宿主按钮</button></p>
+    <iframe id="child1" src="/iframe-cascade-child.html"></iframe>
+  </body>
+</html>

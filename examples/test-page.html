@@ -191,8 +191,28 @@
       document.cookie = "cs-auth=cookie-value; path=/";
     </script>
 
-    <!-- silkpulse SDK 注入：使用相对路径，自动适配部署域名 -->
-    <script src="/sdk.js"></script>
+    <!-- silkpulse SDK 注入：使用相对路径，自动适配部署域名；
+         接入参数从 URL query 读取（projectId/deviceToken/tags/note/elementPicker/floatingBall），
+         与控制台「接入新设备」生成的接入片段保持同一套参数，打开即以指定项目身份上线 -->
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search);
+        var s = document.createElement("script");
+        s.src = "/sdk.js";
+        s.crossOrigin = "anonymous";
+        var projectId = q.get("projectId");
+        var deviceToken = q.get("deviceToken");
+        var tags = q.get("tags");
+        var note = q.get("note");
+        if (projectId) s.dataset.projectId = projectId;
+        if (deviceToken) s.dataset.deviceToken = deviceToken;
+        if (tags) s.dataset.tags = tags;
+        if (note) s.dataset.note = note;
+        if (q.get("elementPicker") != null) s.dataset.elementPicker = "1";
+        if (q.get("floatingBall") === "0") s.dataset.floatingBall = "0";
+        document.head.appendChild(s);
+      })();
+    </script>
     <script>
       const logEl = document.getElementById("log");
       const show = (msg) => {

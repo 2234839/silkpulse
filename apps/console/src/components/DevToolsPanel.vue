@@ -58,6 +58,11 @@ const iframeRef = ref<HTMLIFrameElement | null>(null);
 /** 连接状态：收到第一条 backend 消息即认为链路通 */
 const relayActive = ref(false);
 
+/** 设备侧同源 iframe 列表（设备 SDK 扫描后广播；空 = 无 iframe，切换条不渲染） */
+const deviceFrames = ref<{ id: string; label: string; depth: number }[]>([]);
+/** 当前激活的 frame（"" = top 主文档） */
+const activeFrameId = ref("");
+
 /** 当前激活的 dock（由注册表驱动；plugin 取值受限于注册表；lockedPlugin 时恒定） */
 const activePlugin = ref<string>(props.lockedPlugin ?? props.plugin ?? devToolsDocks[0].plugin);
 const activeDock = computed(() => getDock(activePlugin.value));
@@ -164,6 +169,21 @@ function onWindowMessage(event: MessageEvent) {
   if (payload === undefined) return;
   /** 握手信号（如 react activate 指令）：重置连接状态，等 backend 首条响应点亮 */
   if (dock.isHandshake?.(payload)) relayActive.value = false;
+  /** elements dock 握手附带当前激活 frame：设备侧按 frameId 激活对应会话视角
+   *  （frontend 只认 CDP 事件流，frame 语义由设备侧信封携带，frontend 无感知） */
+  if (
+    dock.plugin === "elements" &&
+    payload &&
+    typeof payload === "object" &&
+    (payload as { activate?: boolean }).activate === true
+  ) {
+    const frameId = activeFrameId.value;
+    props.send(props.deviceId, dock.plugin, {
+      activate: true,
+      ...(frameId ? { frameId } : {}),
+    });
+    return;
+  }
   props.send(props.deviceId, dock.plugin, payload);
 }
 
@@ -173,6 +193,13 @@ const unsubscribeRelay = props.onRelay((msg) => {
   if (msg.deviceId !== props.deviceId || msg.plugin !== activePlugin.value) return;
   const iframe = iframeRef.value;
   if (!iframe) return;
+  /** frame 列表广播（设备 SDK 注册表变化推送，非 CDP 字符串）：更新切换条，不透传 iframe */
+  const p = msg.payload as { frames?: unknown } | string | null;
+  if (p && typeof p === "object" && Array.isArray((p as { frames?: unknown }).frames)) {
+    deviceFrames.value = (p as { frames: { id: string; label: string; depth: number }[] })
+      .frames;
+    return;
+  }
   if (refreshing.value) finishRefresh();
   const data = activeDock.value.decodeFromBackend(msg.payload);
   if (data === undefined) return;
@@ -394,6 +421,19 @@ function reloadIframe() {
   iframe.src = activeDock.value.src;
 }
 
+/**
+ * 切换 frame 视角（Elements 面板 frame 下拉）
+ *
+ * 复刻 Chrome DevTools 的 frame 下拉行为：面板整体切到目标 frame 文档视角。
+ * 实现方式：重载 frontend iframe → ready → activate 带 frameId → 设备侧激活
+ * 对应 frame 的 chobitsu 会话并合成该 frame 的文档就绪序列 → DOM 树重渲染。
+ */
+function switchFrame(frameId: string) {
+  if (frameId === activeFrameId.value) return;
+  activeFrameId.value = frameId;
+  reloadIframe();
+}
+
 /** 设备 reload 重连 → 重载 iframe（react 需重发 activate，vue 需重新握手 RPC channel） */
 const unsubscribeReconnect = props.onReconnect((deviceId) => {
   if (deviceId !== props.deviceId) return;
@@ -499,14 +539,32 @@ onBeforeUnmount(() => {
         {{ t("devToolsPanel.unsupportedNone") }}
       </div>
     </div>
-    <!-- devtools client：vue 官方 SPA / react 自建 frontend -->
-    <iframe
-      v-else
-      ref="iframeRef"
-      :src="activeDock.src"
-      class="flex-1 w-full border-0 bg-white"
-      :title="activeDock.label + ' DevTools'"
-      allow="clipboard-write"
-    />
+    <!-- frame 切换条（同源 iframe 级联，复刻 Chrome DevTools frame 下拉）：仅 elements dock 且设备有 iframe 时出现 -->
+    <template v-else>
+      <div
+        v-if="activePlugin === 'elements' && deviceFrames.length > 0"
+        class="px-3 py-1 border-b border-base flex items-center gap-2 text-xs bg-surface"
+      >
+        <span class="text-muted font-medium">Frame</span>
+        <select
+          :value="activeFrameId"
+          class="px-1.5 py-0.5 rounded border border-base bg-base text-xs max-w-[420px] truncate"
+          @change="switchFrame(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">top（主文档）</option>
+          <option v-for="f in deviceFrames" :key="f.id" :value="f.id">
+            {{ "\u00A0".repeat(f.depth * 4) + f.label }}
+          </option>
+        </select>
+      </div>
+      <!-- devtools client：vue 官方 SPA / react 自建 frontend -->
+      <iframe
+        ref="iframeRef"
+        :src="activeDock.src"
+        class="flex-1 w-full border-0 bg-white"
+        :title="activeDock.label + ' DevTools'"
+        allow="clipboard-write"
+      />
+    </template>
   </div>
 </template>

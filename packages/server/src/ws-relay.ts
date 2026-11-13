@@ -341,6 +341,13 @@ export function setupWebSocket(
             /** 控制台 devtools client 的 RPC 消息，透传给对应设备（发 latestSocket：指令类消息单点送达） */
             const device = registry.get(msg.deviceId);
             const sock = device?.latestSocket;
+            if (process.env.SILKPULSE_RELAY_DEBUG) {
+              const pid =
+                typeof msg.payload === "object" && msg.payload !== null
+                  ? `obj:${JSON.stringify(msg.payload).slice(0, 60)}`
+                  : "str";
+              console.log(`[relay-debug] c→d id=${msg.deviceId} ${pid}`);
+            }
             if (sock && sock.readyState === sock.OPEN) {
               sock.send(
                 JSON.stringify({

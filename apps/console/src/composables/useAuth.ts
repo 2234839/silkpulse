@@ -7,6 +7,8 @@
 import { ref, readonly } from "vue";
 
 const STORAGE_KEY = "__silkpulse_auth_key__";
+/** 角色信息持久化键：server 轮换密钥后据此区分游客（自动重登）与项目用户（回登录页） */
+const ROLE_STORAGE_KEY = "__silkpulse_auth_role__";
 
 /** 兄弟 tab 鉴权共享 channel（借鉴 devframe 的 devframe-auth BroadcastChannel） */
 const AUTH_CHANNEL_NAME = "silkpulse-auth";
@@ -52,6 +54,12 @@ function restoreKey(): void {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) apiKey.value = saved;
+    const savedRole = localStorage.getItem(ROLE_STORAGE_KEY);
+    if (savedRole) {
+      const role = JSON.parse(savedRole) as { isPlayground?: boolean; isGuestProject?: boolean };
+      isPlayground.value = !!role.isPlayground;
+      isGuestProject.value = !!role.isGuestProject;
+    }
   } catch {
     /** localStorage 不可用时忽略 */
   }
@@ -80,6 +88,7 @@ function clearKey(): void {
   projectExpiresAt.value = undefined;
   try {
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(ROLE_STORAGE_KEY);
   } catch {
     /** */
   }
@@ -106,6 +115,10 @@ async function verifyKey(): Promise<boolean> {
     const res = await fetch("/api/auth/verify", {
       headers: { Authorization: `Bearer ${apiKey.value}` },
     });
+    if (res.status === 429) {
+      /** 限流 ≠ 密钥失效：保留现有登录态按已验证处理，避免误清有效 key 导致设备上下线、Demo 页丢参数 */
+      return userRole.value !== null;
+    }
     if (!res.ok) {
       userRole.value = null;
       return false;
@@ -125,6 +138,14 @@ async function verifyKey(): Promise<boolean> {
       isPlayground.value = !!data.isPlayground;
       isGuestProject.value = !!data.isGuestProject;
       projectExpiresAt.value = data.expiresAt;
+      try {
+        localStorage.setItem(
+          ROLE_STORAGE_KEY,
+          JSON.stringify({ isPlayground: isPlayground.value, isGuestProject: isGuestProject.value }),
+        );
+      } catch {
+        /** localStorage 不可用时忽略 */
+      }
       return true;
     }
     userRole.value = null;
@@ -133,6 +154,29 @@ async function verifyKey(): Promise<boolean> {
     userRole.value = null;
     return false;
   }
+}
+
+/**
+ * 保证本地持有有效密钥：刷新鉴权状态 → 验证现有 key。
+ * key 失效时按角色分流：游客自动重新 playground 登录（无感续登），
+ * 项目用户清 key 返回 false（由调用方回到登录页）。
+ * 返回 true 表示当前 apiKey 有效（或鉴权关闭无需 key）。
+ *
+ * 典型场景：dev 重启轮换 playground key、页面加载时 server 暂不可用
+ * 导致 authStatus 为 null 而跳过验证，随后 WS 401 死循环。
+ */
+async function ensureValidKey(): Promise<boolean> {
+  await checkAuthStatus();
+  if (authStatus.value && !authStatus.value.authEnabled) return true;
+  if (!apiKey.value) {
+    if (authStatus.value?.playgroundEnabled) return await guestLogin();
+    return false;
+  }
+  if (await verifyKey()) return true;
+  const wasPlayground = isPlayground.value;
+  clearKey();
+  if (wasPlayground && authStatus.value?.playgroundEnabled) return await guestLogin();
+  return false;
 }
 
 /**
@@ -325,6 +369,7 @@ export function useAuth() {
     checkAuthStatus,
     verifyKey,
     guestLogin,
+    ensureValidKey,
     guestCreateProject,
     isAuthenticated,
   };

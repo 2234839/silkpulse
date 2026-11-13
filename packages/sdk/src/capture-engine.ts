@@ -27,21 +27,49 @@ export interface CaptureOptions {
 }
 
 /**
- * per-capture plugin：修复 flex/grid 容器内 truncate 文字溢出
+ * per-capture plugin：克隆期布局保真
  *
- * snapdom 克隆 DOM 到 foreignObject 时，对 flex/grid 子项做 min-width:0 处理，
- * 但当子项 white-space:nowrap（如 Tailwind truncate）时该处理被跳过，
- * 导致 overflow:hidden + text-overflow:ellipsis 失效，文字溢出容器。
+ * 1) truncate 溢出：snapdom 对 flex/grid 子项做 min-width:0，但当子项
+ *    white-space:nowrap（如 Tailwind truncate）时被跳过，导致
+ *    overflow:hidden + text-overflow:ellipsis 失效、文字溢出容器。
+ *    只对「截断型」元素注入 min-width:0；不能全量 `* { min-width:0 }`
+ *    （会压窄 flex 子项造成额外失真）。
  *
- * 通过 afterClone 钩子向克隆 DOM 注入 <style> 实现等效效果。
+ * 2) 换行判定漂移：SVG 栅格化会对克隆 DOM 重新排版，字体度量与活 DOM
+ *    逐字一致（已实测），但亚像素舍入方向可能不同。大量真实 UI 的文本
+ *    裕量恰在 ±0.5px 内（活 DOM 的"放得下"本身就是舍入产物），重排后
+ *    差零点几像素就被判换行，按钮/标签文字折行、与浏览器所见不符。
+ *    修法是把活 DOM 已测得的换行事实固定进克隆：实测单行放得下
+ *    （临时 nowrap 测自然宽度 ≤ clientWidth）的元素设 white-space:nowrap。
+ *    真实换行的元素自然宽度 > 可用宽度，不会被 pin，保持原换行。
  */
-const minWidthPlugin = {
+const layoutFidelityPlugin = {
   name: "fix-min-width",
-  afterClone(ctx: { clone?: HTMLElement | SVGElement | null }) {
+  afterClone(ctx: {
+    clone?: HTMLElement | SVGElement | null;
+    element?: Element | null;
+  }) {
     if (!ctx.clone) return;
-    const style = document.createElement("style");
-    style.textContent = `* { min-width: 0 !important; }`;
-    ctx.clone.prepend(style);
+    const walk = (src: Element | null, dst: Element) => {
+      const cs = src ? getComputedStyle(src) : null;
+      if (cs && cs.overflowX === "hidden" && cs.textOverflow === "ellipsis") {
+        (dst as HTMLElement).style.minWidth = "0";
+      }
+      if (src instanceof HTMLElement && dst instanceof HTMLElement) {
+        const prevWs = src.style.whiteSpace;
+        src.style.whiteSpace = "nowrap";
+        const naturalWidth = src.scrollWidth;
+        src.style.whiteSpace = prevWs;
+        if (naturalWidth <= src.clientWidth + 1) {
+          dst.style.whiteSpace = "nowrap";
+        }
+      }
+      const srcKids = src?.children;
+      if (!srcKids) return;
+      const n = Math.min(srcKids.length, dst.children.length);
+      for (let i = 0; i < n; i++) walk(srcKids[i], dst.children[i]);
+    };
+    walk(ctx.element ?? null, ctx.clone);
   },
 };
 
@@ -96,7 +124,7 @@ export async function captureElement(
       backgroundColor,
       fast: true,
       clip: "viewport",
-      plugins: [minWidthPlugin],
+      plugins: [layoutFidelityPlugin],
     });
   }
 
@@ -104,6 +132,24 @@ export async function captureElement(
     backgroundColor,
     fast: true,
     scale: opts.scale ?? 1,
-    plugins: [minWidthPlugin],
+    plugins: [layoutFidelityPlugin],
+    /**
+     * 整页截图（body/documentElement）钳制到视口宽度：
+     * 页面存在横向溢出时 scrollWidth > clientWidth，不钳制会把溢出内容
+     * 全部截进画布，画布比用户所见宽，视觉上文字换行/大小全部失真。
+     * clip 只裁输出范围，不影响排版，因此换行位置与浏览器所见一致。
+     */
+    clip:
+      target === document.body || target === document.documentElement
+        ? {
+            x: 0,
+            y: 0,
+            width: document.documentElement.clientWidth,
+            height: Math.max(
+              document.documentElement.scrollHeight,
+              window.innerHeight,
+            ),
+          }
+        : undefined,
   });
 }

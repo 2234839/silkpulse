@@ -81,6 +81,11 @@ export const listsEn = {
       " to get a private project only you can see (free, no sign-up, valid for 5 days).",
     /** 接入方式 Tab：Script 标签 */
     tabScript: "Script tag",
+    /** 一键打开内置 demo 页按钮 */
+    demoPage: "Open demo page",
+    /** 一键打开内置 demo 页按钮 title */
+    demoPageTitle:
+      "Open the built-in demo page in a new tab — it injects the SDK automatically and shows up as an online device, so you can try the debugging panels right away",
     /** 接入方式 Tab：IIFE */
     tabIife: "IIFE",
     /** 接入方式 Tab：Bookmarklet */
@@ -253,6 +258,9 @@ export const listsZh: typeof listsEn = {
     guestWarnCreateKey: "创建我的项目 Key",
     guestWarnSuffix: "，获得仅自己可见的私有项目（免费免注册，5 天有效）。",
     tabScript: "Script 标签",
+    demoPage: "打开 Demo 页",
+    demoPageTitle:
+      "新标签页打开内置 demo 测试页——页内自动注入 SDK，打开即上线为在线设备，可直接体验各调试面板效果",
     tabIife: "IIFE 立即执行",
     tabBookmarklet: "Bookmarklet",
     tabUserscript: "Userscript",

@@ -36,6 +36,42 @@ export function setResultSender(sender: (execId: string, result: ExecResult) => 
   resultSender = sender;
 }
 
+/** 截图上传配置：server origin + 设备 id（init 后由 index.ts 注入） */
+let screenshotUploadCtx: { server: string; deviceId: string } | null = null;
+
+/**
+ * 注入截图上传上下文（index.ts init 时调用）
+ *
+ * 截图二进制不再走 exec JSON 通道（体积膨胀 33% 且被 500k 截断），
+ * 改为 SDK 直连 server 上传临时文件，exec 只返回短引用 URL。
+ */
+export function setScreenshotUploadContext(server: string, deviceId: () => string): void {
+  screenshotUploadCtx = { server, deviceId: deviceId() };
+}
+
+/**
+ * 把 canvas 编码后上传到 server 临时存储，返回引用 URL
+ *
+ * 上传失败时回退返回 dataURL（降级可用，但可能被截断）。
+ */
+async function uploadScreenshot(canvas: HTMLCanvasElement, mimeType: string, quality: number): Promise<string> {
+  if (!screenshotUploadCtx) return canvas.toDataURL(mimeType, quality);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mimeType, quality));
+  if (!blob) return canvas.toDataURL(mimeType, quality);
+  try {
+    const res = await fetch(`${screenshotUploadCtx.server}/api/screenshots/upload?deviceId=${encodeURIComponent(screenshotUploadCtx.deviceId)}`, {
+      method: "POST",
+      headers: { "Content-Type": mimeType },
+      body: blob,
+    });
+    if (!res.ok) return canvas.toDataURL(mimeType, quality);
+    const data = (await res.json()) as { url?: string };
+    return data.url ?? canvas.toDataURL(mimeType, quality);
+  } catch {
+    return canvas.toDataURL(mimeType, quality);
+  }
+}
+
 /**
  * 序列化 exec 返回值（限深限长，移植 pilot serializeResult）
  *
@@ -480,10 +516,10 @@ export function installHelpers(): void {
       backgroundColor,
     });
 
-    /** 按格式编码为 dataURL */
+    /** 按格式编码，上传到 server 临时存储返回引用 URL（失败降级为 dataURL） */
     const mimeType =
       format === "png" ? "image/png" : format === "webp" ? "image/webp" : "image/jpeg";
-    return canvas.toDataURL(mimeType, quality);
+    return await uploadScreenshot(canvas, mimeType, quality);
   };
 }
 

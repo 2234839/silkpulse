@@ -24,6 +24,17 @@ import { registerServerMessageHandler } from "./message-router.js";
 import { getLogHistory } from "./log-collector.js";
 import type { NetworkEntry, LogEntry, WsFrame, SseEvent } from "@silkpulse/shared";
 import { getFullResponseBody, getFullReqBody } from "./network-collector.js";
+import {
+  startFrameBridge,
+  setFrameEventSink,
+  setFrameReadySink,
+  setFrameListSink,
+  isFrameActive,
+  activateFrame,
+  routeCommandToFrame,
+  getFrameUrl,
+  type FrameInfo,
+} from "./frame-bridge.js";
 
 /** chobitsu UMD bundle 的下载路径（server 静态服务） */
 const CHOBITSU_URL = "/plugins/chrome-devtools/chobitsu.js";
@@ -155,6 +166,9 @@ async function activateChobitsu(): Promise<void> {
     if (!activated) {
       activated = true;
       chobitsuCommandHandler = (m) => {
+        /** frame 会话激活期间抑制顶层 chobitsu 事件：frontend 只消费当前激活
+         *  视角的事件流，顶层事件混入会污染 frame 的 DOM 树 */
+        if (isFrameActive()) return;
         /** 丢弃 chobitsu 自带 console hook 的日志事件：consoleAPICalled 由
          *  feedLogEntry（log-collector 结构化数据）单一供给，双路同发会导致
          *  官方 Console 面板每条日志重复两条 */
@@ -173,42 +187,75 @@ async function activateChobitsu(): Promise<void> {
     }
 
     /** 文档就绪通知：每次激活都发（frontend 重载后需要重新收一次） */
-    relayToConsole(
-      JSON.stringify({
-        method: "Page.frameNavigated",
-        params: {
-          frame: {
-            id: "1",
-            mimeType: "text/html",
-            securityOrigin: location.origin,
-            url: location.href,
-          },
-          type: "Navigation",
-        },
-      }),
-    );
-    relayToConsole(JSON.stringify({ method: "Runtime.executionContextsCleared", params: {} }));
-    /** 手工补发 JS 上下文：Console 面板必须有 executionContext 才接受日志事件
-     *  （chobitsu 的 context 推送时机受 enable 顺序影响不可靠，与文档就绪序列
-     *  同为手工合成——frontend 重载后需要重新收一次） */
-    relayToConsole(
-      JSON.stringify({
-        method: "Runtime.executionContextCreated",
-        params: {
-          context: {
-            id: 1,
-            uniqueId: "1",
-            origin: location.origin,
-            name: "top",
-            auxData: { isDefault: true },
-          },
-        },
-      }),
-    );
-    relayToConsole(JSON.stringify({ method: "DOM.documentUpdated", params: {} }));
+    sendDocumentReady(location.href);
   } catch (err) {
     console.error("[silkpulse] Elements 桥激活失败:", err);
   }
+}
+
+/**
+ * 合成文档就绪序列发给控制台 frontend（Page.frameNavigated + 上下文 +
+ * DOM.documentUpdated）——frontend 的 DOM 树渲染依赖这三条事件。
+ * top 与 frame 会话共用：激活哪个视角就以哪个文档的 URL 合成。
+ */
+function sendDocumentReady(url: string): void {
+  relayToConsole(
+    JSON.stringify({
+      method: "Page.frameNavigated",
+      params: {
+        frame: {
+          id: "1",
+          mimeType: "text/html",
+          securityOrigin: location.origin,
+          url,
+        },
+        type: "Navigation",
+      },
+    }),
+  );
+  relayToConsole(JSON.stringify({ method: "Runtime.executionContextsCleared", params: {} }));
+  /** 手工补发 JS 上下文：Console 面板必须有 executionContext 才接受日志事件
+   *  （chobitsu 的 context 推送时机受 enable 顺序影响不可靠，与文档就绪序列
+   *  同为手工合成——frontend 重载后需要重新收一次） */
+  relayToConsole(
+    JSON.stringify({
+      method: "Runtime.executionContextCreated",
+      params: {
+        context: {
+          id: 1,
+          uniqueId: "1",
+          origin: location.origin,
+          name: "top",
+          auxData: { isDefault: true },
+        },
+      },
+    }),
+  );
+  relayToConsole(JSON.stringify({ method: "DOM.documentUpdated", params: {} }));
+}
+
+/**
+ * 激活 frame 会话：向 frame 发 enable 序列（tmp id，响应不透传）后
+ * 合成该 frame 文档的就绪序列。frame 桥回报 ready 后由 readySink 调到这里。
+ */
+function activateFrameSession(frameId: string): void {
+  let tmpId = 0;
+  for (const method of ENABLE_METHODS) {
+    routeCommandToFrame(JSON.stringify({ id: `tmp${++tmpId}`, method }));
+  }
+  sendDocumentReady(getFrameUrl(frameId) || location.href);
+}
+
+/** frame CDP 事件 → 控制台（与顶层 chobitsu 事件同一过滤规则；frameId 当前无需区分） */
+function handleFrameEvent(_frameId: string, message: string): void {
+  /** 丢弃 frame chobitsu 自带 console hook 的日志事件（同顶层：结构化日志单一供给） */
+  if (message.includes('"Runtime.consoleAPICalled"')) return;
+  relayToConsole(message);
+}
+
+/** frame 列表变化 → 广播控制台（Elements 面板切换条数据源） */
+function broadcastFrameList(list: FrameInfo[]): void {
+  send({ type: "devtools-relay", plugin: "elements", payload: { frames: list } });
 }
 
 /** 本次激活是否已回放过历史日志（防多次 Runtime.enable 重复回放；激活时重置） */
@@ -233,17 +280,30 @@ function replayLogHistory(): void {
  * chobitsu 只在控制台打开 Elements 面板时才按需下载）
  */
 export function initElementsBridge(): void {
+  /** frame 桥回调注册（一次即可，与激活解耦） */
+  setFrameEventSink(handleFrameEvent);
+  setFrameReadySink(activateFrameSession);
+  setFrameListSink(broadcastFrameList);
+
   registerServerMessageHandler((msg) => {
     if (msg.type !== "devtools-relay" || msg.plugin !== "elements") return;
 
-    /** 握手：控制台 frontend 就绪 → 激活 chobitsu（幂等） */
+    /** 握手：控制台 frontend 就绪 → 激活。frameId 存在 = 激活 frame 会话视角
+     *  （切换 frame 时控制台重载 frontend → ready → activate 带 frameId） */
     if (typeof msg.payload === "object" && msg.payload !== null) {
-      if ((msg.payload as { activate?: boolean }).activate === true) void activateChobitsu();
+      const { activate, frameId } = msg.payload as { activate?: boolean; frameId?: string };
+      if (activate !== true) return;
+      /** 首次激活顺带启动 frame 桥（扫描注册表 + 广播 frame 列表） */
+      startFrameBridge(resolveServerOrigin());
+      if (frameId && activateFrame(frameId)) return;
+      /** top 视角（或 frame 已失效回落 top） */
+      void activateChobitsu();
       return;
     }
 
-    /** CDP 命令：就绪直接透传，未就绪缓冲（激活流程会 flush） */
+    /** CDP 命令：激活了 frame 会话则路由到 frame，否则走顶层 chobitsu */
     if (typeof msg.payload === "string") {
+      if (routeCommandToFrame(msg.payload)) return;
       /** frontend 发 Runtime.enable 后 Console 才开始收日志事件，此刻回放历史 */
       if (msg.payload.includes('"Runtime.enable"')) {
         setTimeout(replayLogHistory, 0);
@@ -362,7 +422,8 @@ function resolveNodeId(chobitsu: Chobitsu, el: Element, onNode: (nodeId: number)
  * 目标）。
  */
 export function inspectElement(el: Element): void {
-  if (!activated || !loadPromise) return;
+  /** frame 会话期间不联动：nodeId 属顶层 chobitsu 的 id 空间，混发会污染 frame 会话 */
+  if (!activated || !loadPromise || isFrameActive()) return;
   void loadPromise
     .then((chobitsu) => {
       resolveNodeId(chobitsu, el, (nodeId) => {
@@ -532,7 +593,8 @@ const netRequests = new Map<number, NetReqMeta>();
 
 /** 合成一条 CDP 事件并透传给 frontend（事件无 id，不会被 tmp 过滤误伤） */
 function emitNetworkEvent(method: string, params: Record<string, unknown>): void {
-  if (!activated) return;
+  /** frame 会话期间不供给顶层采集数据（frame 的 Network 面板暂为空，见 doc 取舍） */
+  if (!activated || isFrameActive()) return;
   relayToConsole(JSON.stringify({ method, params }));
 }
 
@@ -553,7 +615,7 @@ function resourceType(entry: NetworkEntry): string {
  * feedNetworkUpdate 补 response/loading；resource/WS 等一次性完整条目在此直接补全。
  */
 export function feedNetworkEntry(entry: NetworkEntry): void {
-  if (!activated) return;
+  if (!activated || isFrameActive()) return;
   const requestId = `net${entry.seq}`;
   const wallTime = Date.parse(entry.timestamp) / 1000 || Date.now() / 1000;
   const startTs = performance.now() / 1000;
@@ -637,8 +699,8 @@ export function feedSseEvent(seq: number, event: SseEvent): void {
  * - Network.getRequestPostData → { postData }
  * 返回 true 表示已拦截应答（含查不到 body 的错误应答，同样不透传 chobitsu）。
  */
-function handleNetworkCdpCommand(payload: string): boolean {
-  if (!payload.includes('"Network.')) return false;
+function handleNetworkCdpCommand(payload: string): boolean {  /** frame 会话的 Network 命令透传给 frame（顶层 body 数据不属于该会话） */
+  if (isFrameActive()) return false;  if (!payload.includes('"Network.')) return false;
   let parsed: { id?: number | string; method?: string; params?: { requestId?: string } };
   try {
     parsed = JSON.parse(payload);
@@ -704,7 +766,7 @@ export function feedNetworkUpdate(
   seq: number,
   patch: Partial<NetworkEntry> & { error?: string },
 ): void {
-  if (!activated) return;
+  if (!activated || isFrameActive()) return;
   const meta = netRequests.get(seq);
   if (!meta || meta.responded) return;
   meta.responded = true;
@@ -778,7 +840,7 @@ function emitNetworkResponse(entry: NetworkEntry, meta: NetReqMeta, duration: nu
  * SDK hook 链影响不稳定，log-collector 的结构化日志是确定性的数据源）。
  */
 export function feedLogEntry(entry: LogEntry): void {
-  if (!activated) return;
+  if (!activated || isFrameActive()) return;
   /** LogEntry type → CDP consoleAPICalled type */
   const typeMap: Record<string, string> = {
     info: "info",

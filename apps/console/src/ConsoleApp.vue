@@ -32,6 +32,7 @@ import StoragePanel from "./components/StoragePanel.vue";
 import DevToolsPanel from "./components/DevToolsPanel.vue";
 import ConsolePanel from "./components/ConsolePanel.vue";
 import { useResizable } from "./composables/useResizable";
+import { openDemoPage as openDemoPageWithAuth } from "./utils/demo";
 
 const { theme, toggleTheme } = useTheme();
 const { t, locale } = useI18n();
@@ -76,6 +77,7 @@ const {
   apiKey,
   authStatus,
   userRole,
+  projectId,
   isPlayground,
   isGuestProject,
   projectExpiresAt,
@@ -84,6 +86,7 @@ const {
   checkAuthStatus,
   verifyKey,
   guestLogin,
+  ensureValidKey,
   guestCreateProject,
   isAuthenticated,
 } = useAuth();
@@ -144,6 +147,19 @@ const sidebarOpen = ref(false);
 
 /** 移动端 header 更多菜单开关 */
 const headerMenuOpen = ref(false);
+
+/** 是否开发环境（import.meta.env.DEV 为 Vite 编译期常量，生产构建时死代码消除） */
+const isDev = import.meta.env.DEV;
+
+/** 新标签页打开内置 demo 测试页：透传当前项目接入参数（projectId/deviceToken），
+ * 打开即自动上线为设备（缺 deviceToken 时鉴权握手失败，设备永远不在线） */
+function openDemoPage() {
+  void openDemoPageWithAuth({
+    authEnabled: !!authStatus.value?.authEnabled,
+    projectId: userRole.value === "project" ? projectId.value : undefined,
+    isAdmin: userRole.value === "admin",
+  });
+}
 
 /** 选中设备时自动关闭 sidebar drawer（移动端） */
 watch(selectedDeviceId, () => {
@@ -273,15 +289,10 @@ function logout() {
 }
 
 onMounted(async () => {
-  await checkAuthStatus();
-  /** 已有保存的密钥时，验证角色信息 */
-  if (apiKey.value && authStatus.value?.authEnabled) {
-    const ok = await verifyKey();
-    if (!ok) {
-      clearKey();
-    } else if (userRole.value === "admin" && projectModalRef.value) {
-      await projectModalRef.value.loadProjects();
-    }
+  /** 刷新鉴权状态并验证 key；key 失效时游客自动续登、项目用户回到登录页 */
+  const valid = await ensureValidKey();
+  if (apiKey.value && valid && userRole.value === "admin" && projectModalRef.value) {
+    await projectModalRef.value.loadProjects();
   }
   if (!needAuth.value) connect();
 });

@@ -33,6 +33,20 @@ import { maybeGzipResponse } from "./gzip.js";
  * 取唯一前缀匹配（多个匹配时报错并列出候选，避免 agent 误操作到别的设备）。
  * 返回 null 表示已写回错误响应，调用方直接 return true。
  */
+/**
+ * 安全区解析 exec 结果 JSON
+ *
+ * SDK 侧序列化结果有长度截断（超长截图 dataURL 会被截成非法 JSON），
+ * 裸 JSON.parse 抛异常会把整个 HTTP 服务进程打崩，这里转成 null 由调用方报 500。
+ */
+function safeParseExecResult(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 function resolveAgentDevice(
   ctx: Ctx,
   registry: DeviceRegistry,
@@ -207,7 +221,7 @@ export async function handleAgentApiRoute(
         return true;
       }
       /** result.result 是 JSON.stringify 后的 dataURL（如 "data:image/jpeg;base64,..."） */
-      const dataUrl = result.result ? JSON.parse(result.result) : "";
+      const dataUrl = result.result ? String(safeParseExecResult(result.result) ?? "") : "";
       if (!dataUrl || !dataUrl.startsWith("data:image/")) {
         sendText(ctx, `[截图失败] 返回数据格式异常`, 500);
         return true;

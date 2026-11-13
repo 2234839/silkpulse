@@ -15,6 +15,12 @@ import { renderSkillPrompt } from "@silkpulse/shared";
 import { performance } from "node:perf_hooks";
 import { fanoutStats } from "./ws-relay.js";
 import { trackExec } from "./stats-reporter.js";
+import { randomUUID } from "node:crypto";
+
+/** 本进程实例标识：uWS 的 SO_REUSEPORT 会让两个进程静默共听同一端口，
+ * 连接被内核负载均衡分流到不同进程，内存态数据（截图临时存储等）分裂导致
+ * 「上传在 A 进程、回读在 B 进程」的偶发失败。启动时用此标识自检，发现共听立即崩溃。 */
+export const INSTANCE_ID = randomUUID();
 
 /**
  * 事件循环利用率采样器（增量式单例）
@@ -37,6 +43,47 @@ function loopUtilization(): number {
 
 export { readBody, sendJson, sendText } from "./uws/http-helpers.js";
 import { readBody, sendJson, sendText, writeResponse } from "./uws/http-helpers.js";
+import { putScreenshot, getScreenshot } from "./screenshot-store.js";
+
+/**
+ * 安全区解析 exec 结果 JSON
+ *
+ * SDK 侧序列化有长度截断（超长截图 dataURL 会被截成非法 JSON），
+ * 裸 JSON.parse 抛异常会把整个 HTTP 服务进程打崩，这里转成 null 由调用方报 500。
+ */
+/**
+ * /api/screenshots/:id 同步处理（store 为内存 Map，无 IO）。
+ * 必须在收到请求的同一同步栈内完成写入：大 body 走 tryEnd 背压流式发送时，
+ * onWritable 只能在同步窗口注册，跨 await 再写会静默截断。
+ */
+export function handleScreenshotGet(ctx: Ctx, pathname: string): boolean {
+  const shotIdMatch = pathname.match(/^\/api\/screenshots\/([\w-]+)$/);
+  if (!shotIdMatch || ctx.method !== "GET") return false;
+  const shot = getScreenshot(shotIdMatch[1]);
+  if (shot) {
+    writeResponse(
+      ctx,
+      200,
+      {
+        "Content-Type": shot.mimeType,
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-cache",
+      },
+      shot.data,
+    );
+    return true;
+  }
+  sendText(ctx, "截图已过期或不存在（临时存储 5 分钟）", 404);
+  return true;
+}
+
+function safeParseExecResult(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
 
 /** exec 超时（ms） */
 const EXEC_TIMEOUT = 10000;
@@ -75,6 +122,12 @@ export async function handleApiRoute(
   const pathname = url.pathname;
   if (!pathname.startsWith("/api/")) return false;
 
+  /** /api/instance —— 进程实例标识（双进程静默共听检测用，无业务数据） */
+  if (pathname === "/api/instance") {
+    sendJson(ctx, { id: INSTANCE_ID });
+    return true;
+  }
+
   /** CORS 预检 */
   if (ctx.method === "OPTIONS") {
     writeResponse(
@@ -87,6 +140,30 @@ export async function handleApiRoute(
       },
       "",
     );
+    return true;
+  }
+
+  /** /api/screenshots/:id —— 截图临时文件读取（SnapshotPanel <img> / Agent 直接引用） */
+  if (handleScreenshotGet(ctx, pathname)) return true;
+
+  /** /api/screenshots/upload?deviceId=xxx —— SDK 截图直传（body 为原始图片二进制） */
+  if (pathname === "/api/screenshots/upload" && ctx.method === "POST") {
+    const buf = ctx.bodyBuf;
+    const mimeType = (ctx.headers["content-type"] ?? "").split(";")[0].trim();
+    if (!buf || buf.length === 0) {
+      sendJson(ctx, { error: "body 为空" }, 400);
+      return true;
+    }
+    if (!mimeType.startsWith("image/")) {
+      sendJson(ctx, { error: `Content-Type 需为 image/*，收到 ${mimeType || "无"}` }, 415);
+      return true;
+    }
+    try {
+      const id = putScreenshot(buf, mimeType);
+      sendJson(ctx, { url: `/api/screenshots/${id}` });
+    } catch (e) {
+      sendJson(ctx, { error: e instanceof Error ? e.message : String(e) }, 507);
+    }
     return true;
   }
 
@@ -282,8 +359,31 @@ export async function handleApiRoute(
         sendText(ctx, `[截图失败] ${result.error}`, 500);
         return true;
       }
-      /** result.result 是 JSON.stringify 后的 dataURL（如 "data:image/jpeg;base64,..."） */
-      const dataUrl = result.result ? JSON.parse(result.result) : "";
+      /** SDK 新版返回 /api/screenshots/:id 引用 URL（二进制直传，不经 exec 通道）；
+       *  旧版/降级场景返回 dataURL，两种都转成二进制响应 */
+      const raw = result.result ? String(safeParseExecResult(result.result) ?? "") : "";
+      const refMatch = raw.match(/^((?:[a-z]+:)?\/?\/api\/screenshots\/[\w-]+)$/);
+      if (refMatch) {
+        const refPath = refMatch[1].replace(/^[a-z]+:\/\//, "");
+        const shotId = refPath.split("/").pop() ?? "";
+        const shot = getScreenshot(shotId);
+        if (shot) {
+          writeResponse(
+            ctx,
+            200,
+            {
+              "Content-Type": shot.mimeType,
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-cache",
+            },
+            shot.data,
+          );
+          return true;
+        }
+        sendText(ctx, "[截图失败] 截图已过期（临时存储 5 分钟），请重试", 410);
+        return true;
+      }
+      const dataUrl = raw;
       if (!dataUrl || !dataUrl.startsWith("data:image/")) {
         sendText(ctx, `[截图失败] 返回数据格式异常`, 500);
         return true;

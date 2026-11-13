@@ -13,6 +13,7 @@ import { useI18n } from "vue-i18n";
 import { useAuth } from "../composables/useAuth";
 import { copyText } from "../utils/clipboard";
 import { apiFetch } from "../utils/api";
+import { openDemoPage as openDemoPageWithAuth } from "../utils/demo";
 
 const props = defineProps<{
   /** 是否显示关闭按钮（Modal 模式） */
@@ -24,6 +25,19 @@ const emit = defineEmits<{ close: []; goCreateProject: [] }>();
 const { authStatus, userRole, projectId, isPlayground } = useAuth();
 
 const { t } = useI18n();
+
+/** 新标签页打开内置 demo 测试页：透传当前项目接入参数（projectId/deviceToken 等），
+ * 打开的 demo 页以与接入片段完全相同的参数自动上线为设备 */
+function openDemoPage() {
+  void openDemoPageWithAuth({
+    authEnabled: !!authStatus.value?.authEnabled,
+    projectId: injectProjectId.value,
+    isAdmin: userRole.value === "admin",
+    deviceToken: deviceToken.value || undefined,
+    elementPicker: elementPicker.value,
+    floatingBallOff: !floatingBall.value,
+  });
+}
 
 const serverOrigin = location.origin;
 
@@ -413,6 +427,14 @@ async function copyInject() {
           >{{ t("injectPanel.guestWarnSuffix") }}
         </p>
       </div>
+      <!-- 一键打开 demo 页：新标签页打开内置测试页，自动接入为在线设备，方便即时体验调试效果 -->
+      <button
+        @click="openDemoPage"
+        class="w-full mb-3 px-3 py-2 text-xs font-medium rounded bg-teal-600 text-white hover:bg-teal-700 flex items-center justify-center gap-1"
+        :title="t('injectPanel.demoPageTitle')"
+      >
+        🧪 {{ t("injectPanel.demoPage") }}
+      </button>
       <!-- Tab 切换 -->
       <div class="flex gap-1 mb-3 border-b border-light">
         <button

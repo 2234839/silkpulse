@@ -21,7 +21,7 @@ import { installLogCollector } from "./log-collector.js";
 import { installNetworkCollector, getStoredBody } from "./network-collector.js";
 import { installErrorCatcher, getErrorCount, setResourceErrorHandler } from "./error-catcher.js";
 import { pushRecentError } from "./snapshot.js";
-import { installHelpers, setResultSender, handleExec } from "./exec-runner.js";
+import { installHelpers, setResultSender, handleExec, setScreenshotUploadContext } from "./exec-runner.js";
 import { installDevToolsHelpers } from "./devtools-helpers.js";
 import { installStorageWatcher, setStorageWatcherActive } from "./storage-watcher.js";
 import { installDomWatcher, disconnectDomWatcher, setDomWatcherActive } from "./dom-watcher.js";
@@ -397,6 +397,8 @@ async function initWithDeviceId(options: InitOptions): Promise<void> {
    * devtools 辅助函数（__silkpulse_devtools_*）独立安装：
    * 组件树读取 / state 读写（React overrideValueAtPath + Vue editInspectorState） */
   installHelpers();
+  /** 截图二进制直传 server 临时存储（deviceId 用 getter，id 冲突换 id 后自动跟随） */
+  setScreenshotUploadContext(options.server.replace(/\/$/, ""), () => deviceId);
   installDevToolsHelpers();
 
   /** 3. 注册 exec 结果回传器 */

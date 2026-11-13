@@ -76,6 +76,8 @@ export {
   renderSkillSystemPrompt,
 } from "./skill-template.js";
 
+export { FRAME_BRIDGE_SCRIPT } from "./frame-bridge-script.js";
+
 /** server → 设备 的消息类型 */
 export type ServerToDeviceMessage =
   | { type: "exec"; execId: string; code: string }
@@ -594,6 +596,8 @@ export interface SnapshotElement {
   href?: string;
   /** 元素所在的 iframe 标识（src 或 name，主文档元素无此字段） */
   frame?: string;
+  /** 祖先链深度（文本快照据此缩进展示层级，0 = body 直下） */
+  depth?: number;
   /** 元素相对视口的位置和尺寸（用于控制台侧渲染布局框图预览） */
   rect?: { x: number; y: number; w: number; h: number };
   /** 关键视觉样式（控制台侧高保真预览用） */

@@ -34,6 +34,8 @@ function serializeCompactText(els: SnapshotElement[]): string {
   const INTERACTIVE_TAGS = new Set(["button", "input", "textarea", "select", "a", "option"]);
   return els
     .map((e) => {
+      /** 按祖先深度缩进，体现页面层级（AI/人都能读出结构） */
+      const indent = "  ".repeat(e.depth ?? 0);
       const parts: string[] = [e.tag];
       /** 交互元素显示 idx，供 AI 通过 __silkpulse_click(i) 等精确操作 */
       if (e.idx != null) parts.push(`#${e.idx}`);
@@ -67,7 +69,7 @@ function serializeCompactText(els: SnapshotElement[]): string {
       if (e.options != null) parts.push(`<${e.options.join("|")}>`);
       if (e.text != null) parts.push(String(e.text));
       if (e.aria != null) parts.push(`aria:${e.aria}`);
-      return parts.join(" ");
+      return indent + parts.join(" ");
     })
     .join("\n");
 }

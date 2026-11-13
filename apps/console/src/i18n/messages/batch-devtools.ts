@@ -45,6 +45,20 @@ export const devtoolsEn = {
     loading: "Loading...",
     /** 搜索无匹配行 */
     noMatch: "No matching lines",
+    /** 截图按钮 */
+    screenshot: "Screenshot",
+    /** 截图进行中文案 */
+    screenshotLoading: "Capturing...",
+    /** 截图图片 alt */
+    screenshotAlt: "Remote page screenshot",
+    /** 截图失败提示前缀 */
+    screenshotFailed: "Screenshot failed",
+    /** 快照行点击提示 */
+    clickToLocate: "Click to locate this element on the remote page",
+    /** 快照行节点截图按钮 title */
+    elementScreenshot: "Screenshot this element",
+    /** 截图弹窗关闭按钮 title */
+    close: "Close",
   },
 
   /** blog 框架页（BlogHeader.vue / BlogList.vue / BlogPost.vue 共用） */
@@ -110,6 +124,16 @@ export const devtoolsZh: typeof devtoolsEn = {
     refresh: "刷新",
     loading: "加载中...",
     noMatch: "无匹配行",
+    screenshot: "截图",
+    screenshotLoading: "截图中...",
+    screenshotAlt: "远端页面截图",
+    /** 截图失败提示前缀 */
+    screenshotFailed: "截图失败",
+    /** 快照行点击提示 */
+    clickToLocate: "点击定位到远端页面该元素",
+    /** 快照行节点截图按钮 title */
+    elementScreenshot: "截图该节点",
+    close: "关闭",
   },
 
   blog: {

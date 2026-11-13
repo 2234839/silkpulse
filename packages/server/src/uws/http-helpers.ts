@@ -92,7 +92,8 @@ export function readBody(ctx: Ctx): Promise<{ body: string; oversize: boolean }>
     onAborted(ctx, () => finish("", false));
     ctx.res.onData((chunk, isLast) => {
       if (totalSize > MAX_BODY) return;
-      const buf = Buffer.from(chunk);
+      /** Buffer.from(ArrayBuffer) 是零拷贝视图，uWS 回调返回后 detach 会变空，必须真拷贝 */
+      const buf = Buffer.from(new Uint8Array(chunk));
       totalSize += buf.length;
       if (totalSize > MAX_BODY) {
         /** 超限：停止累加，让调用方回 413（不 RST 连接） */
@@ -121,10 +122,52 @@ export function readBody(ctx: Ctx): Promise<{ body: string; oversize: boolean }>
 }
 
 /**
+ * 二进制请求体收集（截图直传等原始二进制上传用）
+ *
+ * 与 readBody 的差异：不做 gzip 解压、不做 utf-8 转换，上限放宽到 8MB
+ * （与截图存储的单条上限对齐）。结果写入 ctx.bodyBuf 供路由处理器读取。
+ */
+export function readBodyBuffer(ctx: Ctx): Promise<{ oversize: boolean }> {
+  const MAX_BODY = 8 * 1024 * 1024;
+  return new Promise((resolve) => {
+    /** uWS 的 chunk 是 ArrayBuffer 且回调返回后被 neuter，必须立刻拷贝 */
+    const chunks: Buffer[] = [];
+    let totalSize = 0;
+    let settled = false;
+    const finish = (oversize: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve({ oversize });
+    };
+    onAborted(ctx, () => finish(false));
+    ctx.res.onData((chunk, isLast) => {
+      if (totalSize > MAX_BODY) return;
+      /** Buffer.from(ArrayBuffer) 是零拷贝视图，uWS 回调返回后 detach 会变空，必须真拷贝 */
+      const buf = Buffer.from(new Uint8Array(chunk));
+      totalSize += buf.length;
+      if (totalSize > MAX_BODY) {
+        /** 超限：停止累加，让调用方回 413（不 RST 连接） */
+        finish(true);
+        return;
+      }
+      chunks.push(buf);
+      if (isLast) {
+        ctx.bodyBuf = Buffer.concat(chunks);
+        finish(false);
+      }
+    });
+  });
+}
+
+/**
  * 通用响应发送：gzip 协商 + 写头 + end（一步到位）
  *
  * uWS 的 res 写 status → headers → end 必须在同步段完成，
  * 所以这里 cork 起来（uWS 推荐的批处理方式，减少 syscall）。
+ *
+ * 大 body（如截图二进制 >16KB）不能用一次 end：内核写缓冲满后 uWS
+ * 会静默丢弃剩余字节（Connection 直接结束时数据不完整），必须走
+ * tryEnd + onWritable 流式发送。
  */
 export function writeResponse(
   ctx: Ctx,
@@ -133,6 +176,11 @@ export function writeResponse(
   body: string | Buffer,
 ): void {
   if (ctx.responded || ctx.aborted) return;
+  const buf = typeof body === "string" ? Buffer.from(body, "utf-8") : body;
+  if (buf.length > 16 * 1024) {
+    writeResponseStreamed(ctx, status, headers, buf);
+    return;
+  }
   ctx.responded = true;
   const statusText = STATUS_TEXTS[status] ?? "Unknown";
   ctx.res.cork(() => {
@@ -140,8 +188,55 @@ export function writeResponse(
     for (const [k, v] of Object.entries(headers)) {
       ctx.res.writeHeader(k, v);
     }
-    ctx.res.end(body);
+    ctx.res.end(buf);
   });
+}
+
+/**
+ * 大 body 流式发送（tryEnd + onWritable 驱动）
+ *
+ * tryEnd 返回 [是否已写入内核, 是否全部完成]；写入失败时等 uWS 在
+ * socket 可写时回调 onWritable(offset) 再续写剩余部分。
+ */
+function writeResponseStreamed(
+  ctx: Ctx,
+  status: number,
+  headers: Record<string, string>,
+  body: Buffer,
+): void {
+  if (ctx.responded || ctx.aborted) return;
+  ctx.responded = true;
+  const statusText = STATUS_TEXTS[status] ?? "Unknown";
+
+  let aborted = false;
+  ctx.res.onAborted(() => {
+    aborted = true;
+  });
+
+  const tryWrite = (offset: number): { ok: boolean; done: boolean } => {
+    let ok = false;
+    let finished = false;
+    ctx.res.cork(() => {
+      if (offset === 0) {
+        ctx.res.writeStatus(`${status} ${statusText}`);
+        for (const [k, v] of Object.entries(headers)) {
+          ctx.res.writeHeader(k, v);
+        }
+      }
+      [ok, finished] = ctx.res.tryEnd(body.subarray(offset), body.length);
+    });
+    return { ok, done: finished };
+  };
+
+  const initial = tryWrite(0);
+  if (initial.done || aborted) return;
+  if (!initial.ok) {
+    ctx.res.onWritable((offset) => {
+      /** done 时 res 已失效不能再碰；返回 true 保留监听直到全部写完 */
+      tryWrite(Number(offset));
+      return true;
+    });
+  }
 }
 
 /** 常用状态码文本（uWS writeStatus 需要完整 "200 OK" 形态） */
@@ -174,6 +269,12 @@ export function sendText(ctx: Ctx, text: string, status = 200): void {
   const { body, headers } = maybeGzipResponse({ headers: ctx.headers }, text, {
     "Content-Type": "text/plain; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
+    /**
+     * 错误响应必须禁缓存：410/500 等按 HTTP 规范可缓存，一旦响应缺
+     * Cache-Control 被浏览器缓存，server 侧修复后用户仍会一直收到旧的
+     * 错误（诊断工具大忌：看起来像 bug 没修，实际是缓存回放）。
+     */
+    "Cache-Control": "no-store",
   });
   writeResponse(ctx, status, headers, body);
 }

@@ -10,6 +10,7 @@
 import { ref, computed, watch, onMounted, nextTick, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import ElementTreeNode from "./ElementTreeNode.vue";
+import ScreenshotViewer from "./ScreenshotViewer.vue";
 import { apiFetch } from "../utils/api";
 import { useSnapshot } from "../composables/useSnapshot";
 import { useResizable } from "../composables/useResizable";
@@ -666,7 +667,7 @@ async function screenshotElement() {
   }
   elementScreenshotLoading.value = true;
   try {
-    const url = `/api/devices/${props.deviceId}/screenshot?idx=${selectedElementIdx.value}&format=png&scale=2`;
+    const url = `/api/devices/${props.deviceId}/screenshot?idx=${selectedElementIdx.value}&format=png&scale=2&_=${Date.now()}`;
     const res = await apiFetch(url);
     if (!res.ok) {
       const text = await res.text().catch(() => "unknown error");
@@ -1577,27 +1578,16 @@ onMounted(() => {
       </template>
     </div>
 
-    <!-- ═══ 快照放大 Dialog ═══ -->
-    <Teleport to="body">
-      <div
-        v-if="screenshotDialogVisible"
-        class="fixed inset-0 bg-black/80 flex items-center justify-center z-[100]"
-        @click="screenshotDialogVisible = false"
-      >
-        <button
-          @click="screenshotDialogVisible = false"
-          class="absolute top-4 right-4 text-white/70 hover:text-white text-2xl px-3"
-          :title="t('elementPanel.close')"
-        >
-          ✕
-        </button>
-        <img
-          :src="elementScreenshotUrl ?? ''"
-          class="max-w-[90vw] max-h-[90vh] object-contain rounded shadow-2xl"
-          @click.stop
-          :alt="t('elementPanel.screenshotZoomAlt')"
-        />
-      </div>
-    </Teleport>
+    <!-- ═══ 截图查看器（滚轮缩放 / 拖拽平移 / 下载） ═══ -->
+    <ScreenshotViewer
+      :src="elementScreenshotUrl ?? ''"
+      :visible="screenshotDialogVisible && !!elementScreenshotUrl"
+      @close="screenshotDialogVisible = false"
+    />
+    <ScreenshotViewer
+      :src="snapshotUrl ?? ''"
+      :visible="snapshotDialogVisible && !!snapshotUrl"
+      @close="snapshotDialogVisible = false"
+    />
   </div>
 </template>

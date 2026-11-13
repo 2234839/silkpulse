@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>iframe 级联测试 · child</title>
+    <style>
+      body { font-family: sans-serif; margin: 12px; background: #f6f8ff; }
+      .marker { color: #06c; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <!-- 不注入任何脚本：SDK 会从顶层动态注入 frame 桥（级联能力验证的关键前提） -->
+    <h3>子 frame 文档（child）</h3>
+    <p class="marker" id="childMarker">child-frame-marker-元素</p>
+    <button id="childBtn">子 frame 按钮</button>
+  </body>
+</html>

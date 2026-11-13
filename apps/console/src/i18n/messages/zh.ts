@@ -86,6 +86,8 @@ export const zh: MessageSchema = {
     githubStar: "⭐ GitHub 求个 Star",
     addDevice: "➕ 接入新设备",
     addDeviceTitle: "查看三种方式把设备接入到本控制台",
+    demoPage: "🧪 Demo 页",
+    demoPageTitle: "新标签页打开内置 demo 测试页（仅开发环境）——打开后自动接入为在线设备",
     projects: "📁 项目管理",
     projectsTitle: "管理项目和密钥",
     generating: "生成中...",

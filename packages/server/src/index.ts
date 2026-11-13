@@ -22,7 +22,7 @@ import { DeviceRegistry } from "./device-registry.js";
 import { trackDeviceOnline, trackDeviceOffline } from "./stats-reporter.js";
 import { setupWebSocket, registerSocketUrl } from "./ws-relay.js";
 import { setupBridge } from "./bridge.js";
-import { handleApiRoute } from "./api.js";
+import { handleApiRoute, handleScreenshotGet, INSTANCE_ID } from "./api.js";
 import { handleAgentApiRoute } from "./agent-api.js";
 import { handleTestEndpointRoute } from "./test-endpoints.js";
 import { AuthManager, ProjectStore, handleProjectApiRoute, type AuthContext } from "./auth.js";
@@ -31,11 +31,13 @@ import {
   createCtx,
   onAborted,
   readBody,
+  readBodyBuffer,
   writeResponse,
   sendNotModified,
   type Ctx,
 } from "./uws/http-helpers.js";
 import { SilkWs, type WsUserData } from "./uws/ws-socket.js";
+import { FRAME_BRIDGE_SCRIPT } from "@silkpulse/shared";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -176,6 +178,20 @@ export async function createServer(
     const ctx = createCtx(res, req);
     onAborted(ctx);
 
+    /**
+     * 截图直传端点：必须在同一同步栈内挂 onData（uWS 的 chunk 回调只能在
+     * 收到请求的当轮事件循环里注册，跨 await 再挂会永久丢失已到达的分块，
+     * 导致大 body 被静默截断），所以 body 收集先启动、promise 稍后消费
+     */
+    const bodyBufferPromise =
+      ctx.method === "POST" && ctx.url.startsWith("/api/screenshots/upload")
+        ? readBodyBuffer(ctx)
+        : null;
+
+    /** 截图读取同步快速路径：store 是内存 Map，同步完成可让大 body 的背压流式
+     * 发送（onWritable 注册）留在同一同步窗口内，跨 await 会被 uWS 截断 */
+    if (handleScreenshotGet(ctx, ctx.url.split("?")[0])) return;
+
     /** 0. 桥接通道（/ws/device-bridge/*，需在其它路由前消费 body/SSE） */
     if (await bridge.handleBridgeRoute(ctx)) return;
 
@@ -184,6 +200,15 @@ export async function createServer(
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "SAMEORIGIN",
     };
+
+    if (bodyBufferPromise) {
+      const { oversize } = await bodyBufferPromise;
+      if (ctx.aborted) return;
+      if (oversize) {
+        writeResponse(ctx, 413, { "Content-Type": "application/json; charset=utf-8" }, '{"error":"截图超过 8MB 上限"}');
+        return;
+      }
+    }
 
     /** 缓存请求体（项目管理 + 鉴权 + 游客自建项目 + 设备令牌 API 需要） */
     if (
@@ -239,6 +264,21 @@ export async function createServer(
           "// sdk.js 未构建，请在 packages/sdk 执行构建",
         );
       }
+      return;
+    }
+
+    /** 3.5 /frame-bridge.js —— 同源 iframe 级联桥脚本（SDK 注入每个 frame 文档） */
+    if (pathname === "/frame-bridge.js") {
+      writeResponse(
+        ctx,
+        200,
+        {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Access-Control-Allow-Origin": "*",
+          ...cacheHeaders("noCache"),
+        },
+        FRAME_BRIDGE_SCRIPT,
+      );
       return;
     }
 
@@ -302,6 +342,57 @@ export async function createServer(
                 : "";
           if (injectAttrs) {
             /** 兼容两种写法：带 data-server 的完整形态 + 相对路径 /sdk.js 简写形态 */
+            html = html.replace(
+              /(<script\s+src="[^"]*sdk\.js"[^>]*?)(\s*\/?>)/,
+              `$1 ${injectAttrs}$2`,
+            );
+          }
+        }
+        writeResponse(
+          ctx,
+          200,
+          {
+            "Content-Type": "text/html; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            ...securityHeaders,
+          },
+          html,
+        );
+        return;
+      }
+    }
+
+    /** 4.5 /iframe-cascade(+child) —— 同源 iframe 级联调试测试页（Elements 面板 frame 切换验证） */
+    if (pathname === "/iframe-cascade" || pathname === "/iframe-cascade-child.html") {
+      const file = pathname === "/iframe-cascade" ? "iframe-cascade-host.html" : "iframe-cascade-child.html";
+      const cascadePagePath = [
+        path.resolve(__dirname, "../../../../examples/", file),
+        path.resolve(__dirname, "../../../examples/", file),
+        path.resolve(__dirname, "../../examples/", file),
+        path.resolve(__dirname, "../examples/", file),
+        `/app/examples/${file}`,
+      ].find((p) => fs.existsSync(p));
+      if (cascadePagePath) {
+        const host = ctx.headers["host"] || `localhost:${port}`;
+        const proto = ctx.headers["x-forwarded-proto"] || "http";
+        let html = fs
+          .readFileSync(cascadePagePath, "utf8")
+          .replace(/https?:\/\/localhost:8080/g, `${proto}://${host}`);
+        /**
+         * 仅显式开启时才注入密钥（本地/无头测试场景），与 /demo 同机制：
+         * 公开路由注入密钥等于泄露，必须 SILKPULSE_DEMO_INJECT_KEY=1 显式 opt-in
+         */
+        if (auth.isAuthEnabled() && process.env.SILKPULSE_DEMO_INJECT_KEY === "1") {
+          const qApiKey = url.searchParams.get("apiKey");
+          const qProjectId = url.searchParams.get("projectId");
+          const envAdminKey = process.env.SILKPULSE_ADMIN_KEY;
+          const injectAttrs =
+            qApiKey && qProjectId
+              ? `data-api-key="${qApiKey}" data-project-id="${qProjectId}"`
+              : envAdminKey
+                ? `data-api-key="${envAdminKey}"`
+                : "";
+          if (injectAttrs) {
             html = html.replace(
               /(<script\s+src="[^"]*sdk\.js"[^>]*?)(\s*\/?>)/,
               `$1 ${injectAttrs}$2`,
@@ -449,6 +540,30 @@ export async function createServer(
       }
     });
   });
+
+  /** 双进程共听自检：uWS 默认 SO_REUSEPORT，两个进程能同时绑同一端口且不报错，
+   * 连接被内核分流到不同进程 → 内存态数据分裂（截图上传/回读跨进程 miss）。
+   * 启动后立刻回环请求自己的实例标识，不是本进程 = 有别的进程共听，直接崩溃暴露问题。 */
+  try {
+    /** 多次探测：N 个进程共听时单次请求只有 1/N 概率打到自己，
+     * 连发 20 次把漏检概率压到 (1/N)^20 量级 */
+    let foreign = "";
+    for (let i = 0; i < 20 && !foreign; i++) {
+      const res = await fetch(`http://127.0.0.1:${port}/api/instance`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      const { id } = (await res.json()) as { id: string };
+      if (id !== INSTANCE_ID) foreign = id;
+    }
+    if (foreign) {
+      throw new Error(
+        `端口 ${port} 已被另一个 silkpulse 进程共听（SO_REUSEPORT 分流）：本进程 ${INSTANCE_ID}，响应来自 ${foreign}。先停掉旧进程再启动。`,
+      );
+    }
+  } catch (err) {
+    console.error(`\n  ❌ 双进程共听自检失败：${err instanceof Error ? err.message : err}\n`);
+    process.exit(1);
+  }
 
   return app;
 }
