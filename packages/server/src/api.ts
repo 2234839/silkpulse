@@ -385,7 +385,9 @@ export async function handleApiRoute(
       }
       const dataUrl = raw;
       if (!dataUrl || !dataUrl.startsWith("data:image/")) {
-        sendText(ctx, `[截图失败] 返回数据格式异常`, 500);
+        /** 带上实际返回预览：空结果常见于设备 WS 重连窗口，真异常则能看到原始值 */
+        const preview = dataUrl ? dataUrl.slice(0, 80) : "（空）—— 设备可能正在重连，请重试";
+        sendText(ctx, `[截图失败] 返回数据格式异常: ${preview}`, 500);
         return true;
       }
       /** dataURL → binary：提取 base64 部分，解码后返回原始图片 */

@@ -223,7 +223,9 @@ export async function handleAgentApiRoute(
       /** result.result 是 JSON.stringify 后的 dataURL（如 "data:image/jpeg;base64,..."） */
       const dataUrl = result.result ? String(safeParseExecResult(result.result) ?? "") : "";
       if (!dataUrl || !dataUrl.startsWith("data:image/")) {
-        sendText(ctx, `[截图失败] 返回数据格式异常`, 500);
+        /** 带上实际返回预览：空结果常见于设备 WS 重连窗口，真异常则能看到原始值 */
+        const preview = dataUrl ? dataUrl.slice(0, 80) : "（空）—— 设备可能正在重连，请重试";
+        sendText(ctx, `[截图失败] 返回数据格式异常: ${preview}`, 500);
         return true;
       }
       const meta = dataUrl.match(/^data:image\/(\w+);base64,(.+)$/);
