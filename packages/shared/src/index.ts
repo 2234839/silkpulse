@@ -459,8 +459,32 @@ export interface SerializedValue {
   length?: number;
   /** 构造函数名（如 HTMLDivElement、Headers、URL 等） */
   constructorName?: string;
-  /** 循环引用标记（同一对象多次出现时，第二次起用 { type:'object', refId:N } 替代完整展开） */
+  /**
+   * 循环引用标记（同一对象多次出现时，第二次起用 { type:'object', refId:N } 替代完整展开）
+   */
   refId?: number;
+  /**
+   * 目标页内的对象句柄（SDK 侧 objectStore 的登记 id）
+   *
+   * 带 lazy 标记的节点靠它在前端展开时按需拉取子项，对应 DevTools 的 objectId。
+   */
+  objectId?: number;
+  /**
+   * 子项未带全：首次序列化受深度 / 条数 / 时间预算限制，展开时需按 objectId 续拉
+   */
+  lazy?: boolean;
+}
+
+/** 按需拉取到的一页子项（exec `__silkpulse_getSerializedChildren(objectId, offset)` 的返回体） */
+export interface SerializedChildrenPage {
+  /** 对象 / Map / Error 的属性页 */
+  properties?: SerializedProperty[];
+  /** 数组 / Set / TypedArray 的元素页 */
+  elements?: SerializedValue[];
+  /** 该容器的子项总数 */
+  total: number;
+  /** 下一页起始偏移；无更多子项时为 undefined */
+  nextOffset?: number;
 }
 
 /** 对象的一个属性 */

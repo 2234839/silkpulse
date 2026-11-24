@@ -25,7 +25,11 @@
 import { ref, computed, watch, provide, inject, triggerRef, onScopeDispose } from "vue";
 import type { Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import type { SerializedValue } from "@silkpulse/shared";
+import type {
+  SerializedValue,
+  SerializedProperty,
+  SerializedChildrenPage,
+} from "@silkpulse/shared";
 import { diffText, type TextDiffSegment } from "@silkpulse/renderer";
 import { onClickOutside } from "@vueuse/core";
 
@@ -88,6 +92,15 @@ const props = withDefaults(
     syncExpand?: boolean;
     /** 搜索关键词：非空时在整棵树中定位并展开匹配节点（大小写不敏感包含），仅根实例响应 */
     searchQuery?: string;
+    /**
+     * lazy 节点按需加载器（仅根实例需要传，经 provide 透传给整棵子树）
+     *
+     * 传入后，带 lazy/objectId 标记的节点在展开时按页拉取子项（对齐 DevTools getProperties）。
+     */
+    loadChildren?: (
+      node: SerializedValue,
+      offset: number,
+    ) => Promise<SerializedChildrenPage | null>;
   }>(),
   {
     depth: 0,
@@ -529,25 +542,97 @@ const node = computed(() =>
 
 /* ==================== 展开/折叠 ==================== */
 
+/* ==================== 按需加载（lazy 节点） ==================== */
+
+/** 远端子项加载器：根实例取 props，子节点从父级 inject（同一棵树共享） */
+const loadChildrenFn =
+  props.depth === 0
+    ? props.loadChildren
+    : inject<
+        | ((node: SerializedValue, offset: number) => Promise<SerializedChildrenPage | null>)
+        | undefined
+      >("oi-load-children", undefined);
+provide("oi-load-children", loadChildrenFn);
+
+/** 按需加载追加的属性页（自有 + 继承都在这里，渲染时按 inherited 分流） */
+const extraProperties = ref<SerializedProperty[]>([]);
+/** 按需加载追加的元素页 */
+const extraElements = ref<SerializedValue[]>([]);
+/** node.lazy 仍有未加载的子项 */
+const lazyPending = ref(true);
+/** 正在加载 */
+const loadingChildren = ref(false);
+/** 加载失败（对象已被回收 / exec 失败），点击可重试 */
+const loadFailed = ref(false);
+
+/** 当前节点是否为「还有子项没拉」的 lazy 节点 */
+const isLazy = computed(
+  () => node.value.lazy === true && node.value.objectId !== undefined && lazyPending.value,
+);
+
+/** 可展开的容器类型（带 properties/elements 或 lazy） */
+const EXPANDABLE_TYPES: ReadonlySet<string> = new Set([
+  "object",
+  "array",
+  "map",
+  "set",
+  "error",
+  "element",
+]);
+
 /** 是否有子节点可展开 */
 const hasChildren = computed(() => {
   const v = node.value;
   /** 函数节点：有源码可展开 */
   if (v.type === "function" && v.value) return true;
+  if (!EXPANDABLE_TYPES.has(v.type)) return false;
   return (
-    (v.type === "object" || v.type === "array") &&
-    ((v.properties?.length ?? 0) > 0 || (v.elements?.length ?? 0) > 0)
+    isLazy.value ||
+    (v.properties?.length ?? 0) > 0 ||
+    (v.elements?.length ?? 0) > 0 ||
+    extraProperties.value.length > 0 ||
+    extraElements.value.length > 0
   );
 });
 
-/** 子项列表（object→properties, array→elements 映射为 properties 格式） */
+/** 子项列表（object→properties, array→elements 映射为 properties 格式；含按需加载追加的页） */
 const children = computed(() => {
   const v = node.value;
-  if (v.elements) {
-    return v.elements.map((e, i) => ({ key: String(i), value: e }));
+  if (v.elements || extraElements.value.length) {
+    return [...(v.elements ?? []), ...extraElements.value].map((e, i) => ({
+      key: String(i),
+      value: e,
+    }));
   }
-  return (v.properties ?? []).filter((p) => !p.inherited);
+  return [...(v.properties ?? []), ...extraProperties.value].filter((p) => !p.inherited);
 });
+
+/** 已加载的子项总数（作为下一页的 offset） */
+const loadedCount = computed(() => children.value.length + protoChildren.value.length);
+
+/**
+ * 拉取下一页子项并追加到本节点
+ *
+ * 空壳节点（depth 超限只有预览）在首次展开时自动触发；已带出部分子项的节点由「加载更多」行触发。
+ */
+async function loadMore() {
+  const v = node.value;
+  if (!loadChildrenFn || loadingChildren.value || !isLazy.value) return;
+  loadingChildren.value = true;
+  loadFailed.value = false;
+  try {
+    const page = await loadChildrenFn(v, loadedCount.value);
+    if (!page) {
+      loadFailed.value = true;
+      return;
+    }
+    extraProperties.value = [...extraProperties.value, ...(page.properties ?? [])];
+    extraElements.value = [...extraElements.value, ...(page.elements ?? [])];
+    if (page.nextOffset === undefined) lazyPending.value = false;
+  } finally {
+    loadingChildren.value = false;
+  }
+}
 
 /**
  * 继承属性（来自原型链，inherited 标记）分组
@@ -555,7 +640,9 @@ const children = computed(() => {
  * 自有属性直接平铺；继承属性折叠进单个 [[Prototype]] 节点（DevTools 同款体验），
  * 避免原型方法（hasOwnProperty/toString/…）淹没自有字段。
  */
-const protoChildren = computed(() => (node.value.properties ?? []).filter((p) => p.inherited));
+const protoChildren = computed(() =>
+  [...(node.value.properties ?? []), ...extraProperties.value].filter((p) => p.inherited),
+);
 
 /** [[Prototype]] 分组是否展开（独立于 expandOverride 通道，保持简单） */
 const protoExpanded = ref(false);
@@ -577,6 +664,11 @@ watch(
      * - 仅清除根实例的 expandOverride（override 是基于旧路径的，新树下可能失效）
      */
     if (isRoot) expandOverride.value = null;
+    /** 数据换成了另一个节点：清掉按需加载追加的页，lazy 状态按新节点重算 */
+    extraProperties.value = [];
+    extraElements.value = [];
+    lazyPending.value = true;
+    loadFailed.value = false;
   },
 );
 
@@ -590,6 +682,8 @@ function toggle() {
   manualExpanded.value = !manualExpanded.value;
   /** 同步展开开启时：把这次折叠/展开广播给同组的对侧树 */
   syncEmit?.(nodePathStr.value, manualExpanded.value);
+  /** 空壳 lazy 节点：首次展开没有任何子项可渲染，自动拉第一页 */
+  if (manualExpanded.value && isLazy.value && loadedCount.value === 0) void loadMore();
 }
 
 /* ==================== 右键菜单：展开控制通道实现 ==================== */
@@ -1487,6 +1581,7 @@ function handleChildContextMenu(ctx: MenuContext) {
           <span v-if="node.type === 'function'" class="oi-collapsed-hint">
             ({{ (node.value || "").split("\n").length }} lines)
           </span>
+          <span v-else-if="isLazy && loadedCount === 0" class="oi-collapsed-hint">(…)</span>
           <span v-else-if="node.type !== 'array'" class="oi-collapsed-hint">
             ({{ children.length }} props)
           </span>
@@ -1518,6 +1613,16 @@ function handleChildContextMenu(ctx: MenuContext) {
           <button class="oi-more-btn" @click.stop="visibleCount += 50">+50</button>
           <button class="oi-more-btn" @click.stop="visibleCount = children.length">
             {{ t("objectInspector.showAll") }}
+          </button>
+        </div>
+        <!-- lazy 节点还有未拉取的子项：加载更多 -->
+        <div v-if="isLazy && expanded" class="oi-more oi-lazy" @click.stop="loadMore">
+          <span v-if="loadingChildren">{{ t("objectInspector.loadingChildren") }}</span>
+          <span v-else-if="loadFailed" class="oi-lazy-failed">{{
+            t("objectInspector.loadChildrenFailed")
+          }}</span>
+          <button v-else class="oi-more-btn" @click.stop="loadMore">
+            {{ t("objectInspector.loadMore") }}
           </button>
         </div>
         <!-- 原型链继承属性分组：折叠进单个 [[Prototype]] 节点 -->
@@ -1759,6 +1864,15 @@ function handleChildContextMenu(ctx: MenuContext) {
   font-style: italic;
   padding-left: 16px;
   font-size: 11px;
+}
+
+/** lazy 节点的「加载更多 / 加载中 / 失败」行 */
+.oi-lazy {
+  cursor: pointer;
+}
+
+.oi-lazy-failed {
+  color: var(--cs-oi-error, #e5484d);
 }
 
 /** 「加载更多」按钮 */

@@ -12,7 +12,11 @@
  * 数据由 App.vue 通过 useConsoleSocket() 单源传入。
  */
 import { ref, computed, useTemplateRef, watch, nextTick } from "vue";
-import type { LogEntry, SerializedValue } from "@silkpulse/shared";
+import type {
+  LogEntry,
+  SerializedValue,
+  SerializedChildrenPage,
+} from "@silkpulse/shared";
 import { useI18n } from "vue-i18n";
 import { copyText } from "../utils/clipboard";
 import { apiFetch } from "../utils/api";
@@ -397,6 +401,36 @@ const execResults = ref<ExecResultItem[]>([]);
 
 /** ↑/↓ 翻阅历史：historyCursor 标记当前翻到第几条（-1 = 未翻阅，输入框是用户新输入） */
 const historyCursor = ref(-1);
+
+/**
+ * 对象树按需加载：对带 lazy/objectId 的节点，到目标页按页拉取子项
+ *
+ * 对应 DevTools 的 Runtime.getProperties：首次执行只回传浅层预览，
+ * 复杂对象（window / 大数组 / 框架实例）展开多少拉多少，目标页不会被一次性深序列化拖死。
+ * 对象已被 GC 或 exec 失败时返回 null，由 ObjectInspector 提示重试。
+ */
+async function loadInspectorChildren(
+  node: SerializedValue,
+  offset: number,
+): Promise<SerializedChildrenPage | null> {
+  if (!props.deviceId || node.objectId === undefined) return null;
+  try {
+    const res = await apiFetch(`/api/devices/${props.deviceId}/exec`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: `return __silkpulse_getSerializedChildren(${node.objectId}, ${offset})`,
+      }),
+    });
+    const data = await res.json();
+    if (!data.success) return null;
+    const page = JSON.parse(data.result) as SerializedChildrenPage | null;
+    if (!page || typeof page.total !== "number") return null;
+    return page;
+  } catch {
+    return null;
+  }
+}
 /** 翻阅历史前暂存用户正在输入的内容（按 ↓ 翻到底时恢复） */
 const inputDraft = ref("");
 
@@ -730,7 +764,7 @@ function handleMultilineIndent(
             >
             <!-- 有结构化值时用对象树，否则降级纯文本 -->
             <div v-if="r.ok && r.resultValue" class="flex-1 min-w-0">
-              <ObjectInspector :value="r.resultValue" />
+              <ObjectInspector :value="r.resultValue" :load-children="loadInspectorChildren" />
             </div>
             <span
               v-else

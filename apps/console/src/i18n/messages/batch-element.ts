@@ -147,6 +147,12 @@ export const elementEn = {
     diffCount: "({count} diffs)",
     /** 分批渲染剩余条数提示 */
     moreRemaining: "… {count} more",
+    /** lazy 节点：加载更多子项按钮 */
+    loadMore: "Load more…",
+    /** lazy 节点：加载中 */
+    loadingChildren: "Loading…",
+    /** lazy 节点：对象已回收 / 加载失败 */
+    loadChildrenFailed: "✗ Unavailable (object may be garbage-collected) · click to retry",
     /** 分批渲染：展开全部按钮 */
     showAll: "全部",
   },
@@ -240,6 +246,9 @@ export const elementZh: typeof elementEn = {
     copyFailed: "✗ 复制失败",
     diffCount: "({count} 处差异)",
     moreRemaining: "… 还有 {count} 条",
+    loadMore: "加载更多…",
+    loadingChildren: "加载中…",
+    loadChildrenFailed: "✗ 无法加载（对象可能已被回收）· 点击重试",
     showAll: "全部",
   },
   imageViewer: {

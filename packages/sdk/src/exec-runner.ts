@@ -18,12 +18,17 @@
  * - __silkpulse_screenshot(idx?, opts?) — 截取页面或指定元素，返回 dataURL
  */
 
-import type { ServerToDeviceMessage, ExecResult } from "@silkpulse/shared";
+import type {
+  ServerToDeviceMessage,
+  ExecResult,
+  SerializedValue,
+  SerializedChildrenPage,
+} from "@silkpulse/shared";
 import { startExecCapture, endExecCapture } from "./log-collector.js";
 import { setFloatingBallBusy } from "./floating-ball.js";
 import { takeSnapshot, getElement, ensureElementIdx } from "./snapshot.js";
 import { resolveOriginalPosition, resolveStack } from "./source-map-helper.js";
-import { toSerializedValue } from "./serialize-value.js";
+import { toSerializedValue, getSerializedChildren } from "./serialize-value.js";
 import { captureElement } from "./capture-engine.js";
 
 /** exec 回调类型（由 ws-client 设置，负责 WS 回传） */
@@ -79,29 +84,33 @@ async function uploadScreenshot(canvas: HTMLCanvasElement, mimeType: string, qua
  * 需完整传输才能正确解码。快照 JSON 典型 2-8KB，大页面可达 15KB+。
  */
 const MAX_RESULT_LEN = 500000;
-function serializeResult(val: unknown): string {
+/** 兼容字符串的节点上限：超大型对象树不再无限展开，超出部分以标记截断 */
+const MAX_JSON_NODES = 20000;
+function serializeResult(val: unknown, fallback: SerializedValue): string {
+  let nodes = 0;
   try {
-    return (
-      JSON.stringify(
-        val,
-        (_, v) => {
-          if (typeof v === "bigint") return String(v);
-          if (typeof v === "function") return `[fn]`;
-          if (v instanceof Error) return { name: v.name, message: v.message, stack: v.stack };
-          if (
-            typeof v === "object" &&
-            v !== null &&
-            typeof (v as { toISOString?: unknown }).toISOString === "function"
-          ) {
-            return (v as { toISOString(): string }).toISOString();
-          }
-          return v;
-        },
-        0,
-      )?.slice(0, MAX_RESULT_LEN) ?? "undefined"
-    );
+    const text = JSON.stringify(val, function (this: unknown, _key, v: unknown) {
+      if (typeof v === "bigint") return String(v);
+      if (typeof v === "function") return `[fn]`;
+      if (v instanceof Error) return { name: v.name, message: v.message, stack: v.stack };
+      if (
+        typeof v === "object" &&
+        v !== null &&
+        typeof (v as { toISOString?: unknown }).toISOString === "function"
+      ) {
+        return (v as { toISOString(): string }).toISOString();
+      }
+      /** DOM 节点 / window：JSON 化没有意义，且会遍历整棵 DOM 或触发全部全局 getter */
+      if (typeof Node !== "undefined" && v instanceof Node) return `[Node ${v.nodeName}]`;
+      if (v === window) return "[Window]";
+      if (typeof v === "object" && v !== null && ++nodes > MAX_JSON_NODES) return "[Truncated]";
+      return v;
+    });
+    if (text !== undefined) return text.slice(0, MAX_RESULT_LEN);
+    /** 含循环引用等无法 JSON 化的值：退回结构化树（已带 [Circular] 标记，必然可序列化） */
+    return JSON.stringify(fallback).slice(0, MAX_RESULT_LEN);
   } catch (e) {
-    return `[serialize failed: ${e instanceof Error ? e.message : String(e)}]`;
+    return JSON.stringify(fallback).slice(0, MAX_RESULT_LEN) || `[serialize failed: ${e instanceof Error ? e.message : String(e)}]`;
   }
 }
 
@@ -466,6 +475,14 @@ export function installHelpers(): void {
   w.__silkpulse_ensureIdx = (el: Element): number => ensureElementIdx(el);
 
   /**
+   * 对象树按需加载：按 objectId 分页取某个容器的子项
+   *
+   * 对应 DevTools Runtime.getProperties；对象已被 GC 或超出登记上限时返回 null。
+   */
+  w.__silkpulse_getSerializedChildren = (objectId: number, offset: number): SerializedChildrenPage | null =>
+    getSerializedChildren(objectId, offset);
+
+  /**
    * 按 idx 取元素（Element 面板的 inspect 代码用）
    *
    * 与 getElement 模块内版本一致，挂 window 让 exec 代码可调。
@@ -543,7 +560,7 @@ export async function handleExec(code: string, execId: string): Promise<void> {
   setFloatingBallBusy(true);
   let success = true;
   let result: string | undefined;
-  let resultValue: import("@silkpulse/shared").SerializedValue | undefined;
+  let resultValue: SerializedValue | undefined;
   let error: string | undefined;
 
   try {
@@ -583,8 +600,8 @@ export async function handleExec(code: string, execId: string): Promise<void> {
     const ret = await Promise.race([execPromise, timeoutPromise]);
     /** 结构化序列化（可交互对象树） */
     resultValue = toSerializedValue(ret);
-    /** 兼容旧消费方：JSON 字符串 */
-    result = serializeResult(ret);
+    /** 兼容旧消费方：JSON 字符串（无法 JSON 化时退回结构化树） */
+    result = serializeResult(ret, resultValue);
   } catch (e) {
     success = false;
     if (e instanceof Error) {
